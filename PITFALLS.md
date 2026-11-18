@@ -279,3 +279,51 @@ into nft because global mode ignores proxy rules.
 local process could call it. Fix: the nft output chain drops `$CTRL_PORT` for `meta skuid != 0`,
 `.env` (holding the API secret) is 600, and the watchdog re-asserts the safe values every 10s.
 `curl` as a normal user now times out; as root and from the panel it answers 200.
+
+## 20. Two mihomo TUNs cannot share one host (route table 2022)
+
+Symptom: the host Clash TUN and the gateway container alternate between "works" and
+`Start TUN listening error: configure tun interface: add route N: file exists`.
+
+Cause: every mihomo instance adds `default via <tun peer> table 2022` at TUN creation, and one
+table holds one default. `strace -f -e trace=%network` shows the kernel returning `-EEXIST` for
+`RTM_NEWROUTE … ::/0 … table=2022`. `auto-route: false`, `auto-redirect: false`, removing
+`dns-hijack`, `stack: gvisor` and different subnets do not change it.
+
+Fix: run the gateway in its own VM/netns (`gateway-kvm`), and drop TUN inside it (REDIRECT).
+
+## 21. Host Clashs policy rules swallow forwarded VM traffic
+## 20. Two mihomo TUNs cannot share one host (route table 2022)
+
+Symptom: host Clash TUN and a containerised gateway alternate between working and
+`Start TUN listening error: configure tun interface: add route N: file exists`.
+
+Cause: every mihomo instance adds `default via <tun peer> table 2022` at TUN creation, and a table
+holds one default. `strace -f -e trace=%network` shows the kernel returning `-EEXIST` for
+`RTM_NEWROUTE ... ::/0 ... table=2022`. `auto-route: false`, `auto-redirect: false`, removing
+`dns-hijack`, `stack: gvisor` and different subnets do not change it.
+
+Fix: run the gateway in its own VM/netns (`gateway-kvm`) and drop TUN inside it (REDIRECT to
+`redir-port`).
+
+## 21. Host Clash's policy rules swallow forwarded VM traffic
+
+Symptom: the gateway VM's own egress silently equals the host Clash exit, and DNS inside the VM
+resolves fake-ips from the host.
+
+Cause: mihomo marks packets and policy-routes them (fwmark rules at 5200+), and its DNS hijack
+answers for the VM too. The VM looks online while everything is double-proxied.
+
+Fix: `kvm/host-v6.sh` adds `ip rule iif virbr0 lookup 1234/1235` with a direct default route so
+forwarded traffic bypasses the host's rules. Verify with `ip rule | grep 1234`.
+
+## 22. The retired host guard drops the new gateway
+
+Symptom: after creating `gateway-kvm` it boots but has no internet at all; nft counters show
+`iifname "virbr0" ... drop` firing.
+
+Cause: `agentvm_lock` (the old host design's durable layer) drops everything forwarded from
+`virbr0` and all IPv6 forwarding.
+
+Fix: the host design is retired; `agentvm_lock` was removed from `/etc/nftables.conf` and the
+`agent-vm-*` units are disabled. Never load `legacy/host-gateway/` units on 107.

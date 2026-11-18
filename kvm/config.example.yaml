@@ -1,0 +1,43 @@
+# mihomo config for gateway-kvm. Rendered by setup-gateway.sh from nodes.yaml.
+# No TUN on purpose: cage traffic is REDIRECTed into redir-port, so nothing the
+# host does with its own TUN can reach these packets, and a dead core means a
+# refused connection instead of a direct route.
+redir-port: 7892
+mixed-port: 7890
+allow-lan: true
+mode: global
+log-level: warning
+ipv6: true
+external-controller: 127.0.0.1:11098
+dns:
+  enable: true
+  listen: ":1053"
+  ipv6: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-range6: fdfe:dcba:9876::/64
+  fake-ip-filter:
+    - "+.lan"
+    - "+.local"
+    - "time.*"
+    - "ntp.*"
+  use-hosts: true
+  default-nameserver:
+    - 2606:4700:4700::1111
+    - 2001:4860:4860::8888
+    - 1.1.1.1
+    - 8.8.8.8
+  nameserver:
+    - "tls://1.1.1.1:853#EXIT"
+    - "tls://8.8.8.8:853#EXIT"
+proxies: []
+proxy-groups:
+  - name: EXIT
+    type: select
+    proxies: []
+  - name: GLOBAL
+    type: select
+    proxies:
+      - EXIT
+rules:
+  - MATCH,EXIT

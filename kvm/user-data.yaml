@@ -1,0 +1,14 @@
+#cloud-config
+hostname: gateway-kvm
+manage_etc_hosts: true
+ssh_pwauth: false
+users:
+  - name: gw
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAW2cVNMsK04F2VKAjXEp2rKqQLVIQtyi7tSPpo7bz5R tony@9950X
+      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEjpdZQVjvoHIoBCavI+6QpQHjpfcxsNoWOCDNPekgrQ tony@Tonys-Mac-Mini.local
+package_update: true
+packages: [nftables, curl, ca-certificates, tcpdump, jq]

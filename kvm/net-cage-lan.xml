@@ -1,0 +1,5 @@
+<network>
+  <name>cage-lan</name>
+  <bridge name="virbr-cage" stp="on" delay="0"/>
+  <forward mode="none"/>
+</network>

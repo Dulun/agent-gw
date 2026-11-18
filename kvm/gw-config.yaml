@@ -1,0 +1,52 @@
+redir-port: 7892
+mixed-port: 7890
+allow-lan: true
+mode: global
+log-level: warning
+ipv6: true
+external-controller: 127.0.0.1:11098
+dns:
+  enable: true
+  listen: :1053
+  ipv6: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-range6: fdfe:dcba:9876::/64
+  fake-ip-filter:
+  - +.lan
+  - +.local
+  - time.*
+  - ntp.*
+  use-hosts: true
+  default-nameserver:
+  - 2606:4700:4700::1111
+  - 2001:4860:4860::8888
+  - 1.1.1.1
+  - 8.8.8.8
+  nameserver:
+  - tls://1.1.1.1:853#EXIT
+  - tls://8.8.8.8:853#EXIT
+proxies:
+- name: dmit hy2 v6
+  type: hysteria2
+  server: 2605:52c0:2:693a:be24:11ff:fe05:b9b0
+  port: 443
+  up: 200 Mbps
+  down: 1000 Mbps
+  password: 762e7cc4-66c4-4afb-a1a8-2970bb209b4c
+  obfs: salamander
+  obfs-password: 58b81d005bb9ccaa99edcd58636e3668
+  sni: addons.mozilla.org
+  skip-cert-verify: false
+  fingerprint: 43:EE:9E:B2:AD:FA:E2:BE:77:C4:A2:01:62:A5:09:69:CA:CA:58:DF:DC:94:BA:3B:B5:C4:2A:8B:CD:37:C4:6C
+proxy-groups:
+- name: EXIT
+  type: select
+  proxies:
+  - dmit hy2 v6
+- name: GLOBAL
+  type: select
+  proxies:
+  - EXIT
+rules:
+- MATCH,EXIT

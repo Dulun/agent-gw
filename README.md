@@ -1,79 +1,76 @@
 # agent-gw
 
-Single-NIC transparent proxy for one KVM guest (`agent-vm`), with an always-on
-fail-closed killswitch and a single Web panel. No second NIC, no Wi-Fi isolation
-segment: the guest's traffic either exits through the dedicated mihomo TUN
-interface or is dropped. It never falls back to direct.
+cage 的所有流量都只能从一个 KVM 里出去：`gateway-kvm`。宿主（107）自己的 Clash、TUN、
+节点切换、甚至断网，都不会给 cage 开出一条直连路径；代理不在就等于断网。
 
-| Path | Role |
+```mermaid
+flowchart LR
+  subgraph host107["107 宿主"]
+    H[宿主 Clash / TUN<br/>与 cage 无关]
+  end
+  subgraph virbr["virbr0 (default)"]
+    G
+  end
+  subgraph lan["cage-lan (forward=none)"]
+    G --- C[cage<br/>10.99.0.2]
+  end
+  G[gateway-kvm<br/>10.99.0.1] -->|"v6 直连 + NAT66"| N[(DMIT hy2)]
+  G -. "不允许" .-> H
+```
+
+| 路径 | 角色 |
 |---|---|
-| `setup.sh` | only entry point: vm -> config render -> containers -> killswitch |
-| `.env` / `.env.example` + `nodes.yaml` | machine config + private nodes (gitignored) |
-| `vm/` | KVM guest definition: `setup-vm.sh` + cloud-init templates |
-| `gateway/config.example.yaml` | mihomo template rendered by `setup.sh` |
-| `gateway/Dockerfile` | mihomo baked in at build time (pinned version) |
-| `panel/` | the only UI (`gw-web` container, host network): status, VM start/stop, node switch, leak test (`:PANEL_PORT`) |
-| `agent-vm-route.sh` | host nft guard + policy table 200 |
-| `agent-vm-{guard,route}.service` | systemd units (guard runs before libvirt) |
-| `gw-data/` | rendered runtime state (gitignored) |
-| `AGENTS.md` / `PITFALLS.md` | invariants for coding agents; every trap already hit |
-| `test/matrix.sh` | scenario matrix proving the guest never sees the home IP |
-| `test/leak.sh` | adversarial leak hunt run inside the guest (echo IPs, DoH/DoT, STUN, LAN, metadata) |
-| `test/guest-probe.sh` | the probe body both `leak.sh` and the panel's full network test feed into the guest |
+| `kvm/setup-gateway.sh` | 唯一入口：隔离网 → gateway-kvm → 内核/配置 → 模式。幂等 |
+| `kvm/gw-mode.sh` | 在 gateway 内切换 `v4`/`v6`，重写 nft（REDIRECT + 默认 drop） |
+| `kvm/host-v6.sh` | 宿主侧：virbr0 的 ULA、NAT66、以及给虚拟机流量绕过宿主 Clash 的策略表 |
+| `kvm/config.example.yaml` | mihomo 模板（无 TUN，只有 `redir-port`），由 setup 渲染成 `gw-config.yaml` |
+| `kvm/verify.sh` | 从宿主对 cage 做泄漏自检（出口、DNS、STUN/QUIC、私网、断网） |
+| `kvm/user-data.yaml` / `network-config.yaml` | gateway-kvm 的 cloud-init |
+| `nodes.yaml` | 私有节点（gitignored），渲染时只取 `dmit` |
+| `legacy/host-gateway/` | 旧的宿主容器方案，已退役（两个 mihomo TUN 争 `table 2022`，见 PITFALLS） |
 
-## How it works
+## 为什么是 KVM 而不是宿主容器
 
-- `gateway-core` runs mihomo with `auto-route: false`. It owns exactly one
-  interface, `tun-gw`, and never touches the host main table.
-- `agent-vm-route.sh guard` (nft, matched by guest MAC) allows the guest only
-  onto `tun-gw`; IPv6 is dropped, the home LAN is not reachable, and the host is
-  closed to the guest except the DNS proxy port. Missing TUN means no network,
-  not a direct leak. Runs before libvirt at boot.
-- `agent-vm-route.sh route` adds `from VM_IP table 200` with default via
-  `tun-gw`; guest DNS is hijacked to the gateway mihomo (`:1053`).
-- No UDP leaves the guest: WebRTC (STUN/TURN), QUIC, mDNS and NTP are all gone; DNS survives
-  because it is dnat'd to the host.
-- Panel shows killswitch state (always on), egress IP, node list, VM start/stop.
-  `GET /api/test` is the quick 10-check gate; `GET /api/test/full` adds the in-guest network
-  environment test (IP echoes, DoH/DoT, STUN, LAN/metadata, clock drift) — 22 checks total.
-- Guest clock follows the host via qemu-guest-agent (`agent-vm-clock.timer`), timezone LA.
+mihomo 启动 TUN 时无条件往 **route table 2022** 写一条 `default`，一张表只能有一条：
+宿主 Clash 和宿主容器里的 mihomo 只能活一个。把网关放进独立 VM 后，它有自己的 netns，
+宿主怎么折腾都碰不到 cage 的转发路径。VM 里也不再需要 TUN：cage 的 TCP 直接
+REDIRECT 进 `redir-port`，DNS 进 `:1053`。
 
-## Rules that keep it fail-closed
+## 不变式（fail-closed）
 
-- `mode: global` + `GLOBAL -> EXIT` pinned by setup and by a 10s watchdog; no group may reach `DIRECT`.
-- A `GLOBAL` group points at `EXIT`, so an API mode switch cannot fall back to `DIRECT`.
-- Node server IPs are pinned `/32` through the physical NIC, so the host's desktop TUN cannot
-  capture the gateway's own dial.
-- DNS upstream goes through `#EXIT`; a dead node kills DNS too.
+- cage 只有一块网卡，挂在 `cage-lan`（libvirt `forward=none`，宿主没有地址）；它唯一的
+  下一跳是 gateway。宿主 192.168.122/192.168.0 这些 LAN 都不可达。
+- gateway 的 nft `forward`/`input` 默认 **drop**：cage 的包不转发，只允许命中 REDIRECT
+  （TCP→7892、53→1053）与已建立连接。mihomo 不在 = 端口关闭 = 断网，不会回落直连。
+- UDP 只放行 53（被劫持给 mihomo）；STUN/TURN、QUIC、mDNS、NTP 全部丢弃 → 无 WebRTC 泄漏。
+- 私网目的地在 nft 里直接 drop，`GLOBAL` 全局模式也绕不过去。
+- v4/v6 两种模式只改变"cage 看到什么地址"：v6 给 cage `fdfd:99::/64` 与 AAAA；
+  v4 只给 v4。节点是 v6 地址，所以 mihomo 自身永远按 v6 拨号，模式不影响出口。
+- 宿主侧给 virbr0 单独一张策略表（`iif virbr0` → 1234/1235），让虚拟机流量直连 WAN，
+  不被宿主 Clash 的 fwmark 规则吃掉；`gateway-kvm-host.service` 开机恢复。
 
-See [AGENTS.md](AGENTS.md) for the full invariant list and [PITFALLS.md](PITFALLS.md) for the
-failures that produced them.
-
-## Requirements
-
-- Linux host with KVM/libvirt, Docker, `nftables`, `virbr0` (`192.168.122.1`)
-- A KVM guest with a static IP (default `192.168.122.200`) on `virbr0`
-- A proxy subscription used **only** by this gateway (stable egress for the VM)
-
-## Quick start
+## 用法
 
 ```bash
-cp .env.example .env && cp vm/vm.env.example vm.env && cp nodes.yaml.example nodes.yaml
-# edit .env: VM_MAC, HOME_CIDR/HOME_IF
-# edit vm.env: GOLDEN_IMAGE (your golden qcow2), SSH_PUBKEYS
-# edit nodes.yaml: proxy list for this VM (or set PROXY_PROVIDER_URL in .env)
-./setup.sh
-# panel (systemd, host): http://127.0.0.1:11088
+./kvm/setup-gateway.sh v6      # 首次/升级；指定默认模式
+ssh gateway-kvm 'sudo gw-mode v4|v6'   # 之后随时切换
+./kvm/verify.sh                # 泄漏自检
+./kvm/verify.sh --kill         # 额外验证：停掉核心后 cage 必须断网
 ```
 
-Rerun `./setup.sh` after `git pull`, reboot, or node rotation. It is idempotent.
+运维入口：`ssh gateway-kvm`（192.168.122.50），`ssh vmt` / `sshcage`（经 gateway 跳板进
+`root@10.99.0.2`，`~/.ssh/config` 已配好）。
 
-## Verify the killswitch
+## 要求
 
-```bash
-sudo ./agent-vm-route.sh status
-# inside the guest: curl https://ipinfo.io/json  -> gateway egress IP
-# stop the core: docker stop agent-gw-core
-# inside the guest: curl times out (dropped), never the home IP
-docker start agent-gw-core
-```
+- 107：KVM/libvirt、`noble-base.qcow2`、`virt-install`/`cloud-localds`、nftables、ip6tables
+- 节点只需一个 v6 可达的 hysteria2（当前 `dmit`）
+- 宿主 v6 出口的 ULA + NAT66 由 ISP 路由器提供（当前网络是 ULA + NAT66；纯 v4 出口无法
+  拨 v6 节点）
+
+## 验证过的事实
+
+- cage 出口 = 节点出口（v4 `179.255.127.122`，v6 `2605:52c0:…`）
+- 关掉宿主 Clash → cage 出口不变；停掉 gateway 的 mihomo → cage 立刻 `connection refused`
+- STUN/QUIC（v4、v6）无应答；DNS 返回 fake-ip；192.168.122.1/192.168.0.x 不可达
+- gateway VM 与 cage VM 各自重启后自动恢复（`gw-mode.service`、netplan、autostart）

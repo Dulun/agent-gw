@@ -314,8 +314,13 @@ resolves fake-ips from the host.
 Cause: mihomo marks packets and policy-routes them (fwmark rules at 5200+), and its DNS hijack
 answers for the VM too. The VM looks online while everything is double-proxied.
 
-Fix: `kvm/host-v6.sh` adds `ip rule iif virbr0 lookup 1234/1235` with a direct default route so
-forwarded traffic bypasses the host's rules. Verify with `ip rule | grep 1234`.
+Fix (retired): a host relay used to add `ip rule iif virbr0 lookup 1234/1235` with a direct
+default route. That was removed: mihomo's fwmark rules only match packets mihomo marked, and
+forwarded VM traffic is unmarked, so it falls through to `main` — verified by deleting the rules
+with cage still online. The host-side IPv6 relay (`host-v6.sh`, `gateway-kvm-host.service`) is also
+gone; the gateway's ULA/NAT66/forwarding is declared on the libvirt `default` network instead.
+If egress inside the VM ever looks double-proxied, check the VM's own `nft`/`ip -6 route`, not
+host policy tables.
 
 ## 22. The retired host guard drops the new gateway
 

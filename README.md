@@ -22,7 +22,6 @@ flowchart LR
 |---|---|
 | `kvm/setup-gateway.sh` | 唯一入口：隔离网 → gateway-kvm → 内核/配置 → 模式。幂等 |
 | `kvm/gw-mode.sh` | 在 gateway 内切换 `v4`/`v6`，重写 nft（REDIRECT + 默认 drop） |
-| `kvm/host-v6.sh` | 宿主侧：virbr0 的 ULA、NAT66、以及给虚拟机流量绕过宿主 Clash 的策略表 |
 | `kvm/config.example.yaml` | mihomo 模板（无 TUN，只有 `redir-port`），由 setup 渲染成 `gw-config.yaml` |
 | `kvm/verify.sh` | 从宿主对 cage 做泄漏自检（出口、DNS、STUN/QUIC、私网、断网） |
 | `kvm/user-data.yaml` / `network-config.yaml` | gateway-kvm 的 cloud-init |
@@ -46,8 +45,31 @@ REDIRECT 进 `redir-port`，DNS 进 `:1053`。
 - 私网目的地在 nft 里直接 drop，`GLOBAL` 全局模式也绕不过去。
 - v4/v6 两种模式只改变"cage 看到什么地址"：v6 给 cage `fdfd:99::/64` 与 AAAA；
   v4 只给 v4。节点是 v6 地址，所以 mihomo 自身永远按 v6 拨号，模式不影响出口。
-- 宿主侧给 virbr0 单独一张策略表（`iif virbr0` → 1234/1235），让虚拟机流量直连 WAN，
-  不被宿主 Clash 的 fwmark 规则吃掉；`gateway-kvm-host.service` 开机恢复。
+- 宿主对 gateway 的 IPv6 全部来自 libvirt 的 `default` 网络：`<ip family='ipv6'>` 给 `virbr0`
+  挂 ULA，`<nat ipv6='yes'/>` 让 libvirt 自己下发 NAT66 并打开 `net.ipv6.conf.all.forwarding`。
+  宿主上不再有 v6 relay 脚本/单元；`ip rule` 里的 1234/1235 策略表也已移除（宿主 Clash 的
+  fwmark 规则只匹配它自己打标的报文，VM 的转发流量落 `main`）。
+
+## default 网络的 IPv6（一次性，需重启网络）
+
+gateway 的 v6 上游由 libvirt 提供，`default` 网络必须是这个形状（`virsh net-edit default`）：
+
+```xml
+<forward mode='nat'>
+  <nat ipv6='yes'>
+    <port start='1024' end='65535'/>
+  </nat>
+</forward>
+...
+<ip family='ipv6' address='fd00:3c6a:484c:c7ee:122::1' prefix='64'/>
+```
+
+`<nat ipv6='yes'/>` 需要 libvirt ≥ 6.5（默认不开，历史上 v6 只做纯路由）。改完要重建网络：
+先关掉 gateway VM，再 `virsh net-destroy default && virsh net-start default`，然后开机。之后
+libvirt 会自己维护 `virbr0` 的 ULA、NAT66 和 IPv6 转发，开机无竞态。
+
+验证：`ip -6 addr show virbr0`、`nft list table ip6 nat | grep masquerade`、
+`sysctl net.ipv6.conf.all.forwarding`。
 
 ## 用法
 

@@ -20,8 +20,12 @@ if ! sudo virsh net-info cage-lan >/dev/null 2>&1; then
   sudo virsh net-autostart cage-lan
 fi
 
-# 2. host-side v6 relay: gateway dials the v6-only nodes through this
-sudo ./host-v6.sh
+# 2. IPv6 for the gateway comes from the libvirt default network (ULA on virbr0,
+#    NAT66, forwarding are all libvirt's). One-time host prep: README "default 网络的 IPv6".
+if ! sudo virsh net-dumpxml default | grep -q "family='ipv6'"; then
+  echo "ERROR: libvirt 网络 default 缺 IPv6（见 README「default 网络的 IPv6」）" >&2
+  exit 1
+fi
 
 # 3. render mihomo config: exactly one node (dmit), global mode, no DIRECT
 python3 - "$NODES" config.example.yaml > gw-config.yaml <<'PY'

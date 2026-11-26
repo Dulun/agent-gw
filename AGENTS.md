@@ -29,9 +29,11 @@ One host (107) runs two VMs:
 - **Mode is exposure, not transport.** `gw-mode v4|v6` only changes cage's address family: `eth1`
   ULA + `dns.ipv6` + nft handling. It must stay idempotent: delete `table inet gw` before loading,
   and it must not touch `ipv6` on mihomo.
-- **Host never owns cage's path.** `kvm/host-v6.sh` (systemd: `gateway-kvm-host.service`) gives
-  `virbr0` a ULA + NAT66 and a `iif virbr0` policy table (1234/1235) so the host's Clash
-  fwmark rules cannot capture VM traffic. Do not rely on the host's proxy for cage.
+- **Host never owns cage's path.** The gateway's IPv6 comes from the libvirt `default` network
+  (`<ip family='ipv6'>` + `<nat ipv6='yes'/>`): libvirt puts the ULA on `virbr0`, enables IPv6
+  forwarding and generates the NAT66 masquerade. There is no host-side relay script or unit, and
+  no `iif virbr0` policy tables (the host Clash fwmark rules only match marked packets; forwarded
+  VM traffic falls through to `main`). Do not rely on the host's proxy for cage.
 - **Never run `legacy/host-gateway/setup.sh` on 107.** It re-creates the host TUN and the
   `agentvm_lock` nft table that drops everything from `virbr0`.
 - **Push changes through `kvm/setup-gateway.sh`.** Editing files in the VM by hand gets lost on
